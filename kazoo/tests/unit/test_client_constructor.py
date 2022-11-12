@@ -68,3 +68,17 @@ def test_retry_options_dict() -> None:
     assert isinstance(client._retry, KazooRetry)
     assert client._retry.max_tries == 99
     assert client._conn_retry.delay == 99
+
+
+def test_constructor_concurrent_request_limit_validation() -> None:
+    for bad_limit in (True, False, 1.5, 10.0, "10", 0, -1):
+        with pytest.raises(ConfigurationError):
+            KazooClient(concurrent_request_limit=bad_limit)  # type: ignore[arg-type]
+
+    assert (
+        KazooClient(concurrent_request_limit=1).concurrent_request_limit == 1
+    )
+    assert (
+        KazooClient(concurrent_request_limit=None).concurrent_request_limit
+        is None
+    )
