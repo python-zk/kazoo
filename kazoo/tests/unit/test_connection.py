@@ -25,6 +25,8 @@ class TestConnectionAuthExceptions:
         handler.timeout_exception = TimeoutError
         client.handler = handler
         client._state = KeeperState.CONNECTING
+        client._session_timeout = 10_000
+        client.hosts = [("127.0.0.1", 2181)]
         retry = KazooRetry()
         connection = ConnectionHandler(client, retry)
 
@@ -45,6 +47,8 @@ class TestConnectionAuthExceptions:
         handler.timeout_exception = TimeoutError
         client.handler = handler
         client._state = KeeperState.CONNECTING
+        client._session_timeout = 10_000
+        client.hosts = [("127.0.0.1", 2181)]
         retry = KazooRetry()
         connection = ConnectionHandler(client, retry)
 
