@@ -37,6 +37,8 @@ from kazoo.protocol.serialization import (
     CloseInstance,
     Create,
     Create2,
+    CreateContainer,
+    CreateTTL,
     Delete,
     Exists,
     GetACL,
@@ -1124,6 +1126,8 @@ class KazooClient:
         sequence: bool = False,
         makepath: bool = False,
         include_data: Literal[False] = False,
+        container: bool = False,
+        ttl: int = 0,
     ) -> str: ...
 
     @overload
@@ -1136,6 +1140,8 @@ class KazooClient:
         sequence: bool = False,
         makepath: bool = False,
         include_data: Literal[True] = True,
+        container: bool = False,
+        ttl: int = 0,
     ) -> tuple[str, ZnodeStat]: ...
 
     def create(
@@ -1147,6 +1153,8 @@ class KazooClient:
         sequence: bool = False,
         makepath: bool = False,
         include_data: bool = False,
+        container: bool = False,
+        ttl: int = 0,
     ) -> str | tuple[str, ZnodeStat]:
         """Create a node with the given value as its data. Optionally
         set an ACL on the node.
@@ -1199,6 +1207,13 @@ class KazooClient:
             Include the :class:`~kazoo.protocol.states.ZnodeStat` of
             the node in addition to its real path. This option changes
             the return value to be a tuple of (path, stat).
+        :param container:
+            Boolean indicating whether to create a container node
+            (automatically removed by ZooKeeper once its last child is
+            deleted; requires ZooKeeper 3.6+).
+        :param ttl:
+            Time-to-live in milliseconds for a TTL node (``0`` disables
+            TTL; requires ZooKeeper 3.6+ with ``extendedTypesEnabled``).
 
         :returns: Real path of the new node, or tuple if `include_data`
                   is `True`
@@ -1224,6 +1239,9 @@ class KazooClient:
             The `makepath` option.
         .. versionadded:: 2.7
             The `include_data` option.
+        .. versionadded:: 2.9
+            The `container` and `ttl` options.
+
         """
         acl = acl or self.default_acl
         return cast(
@@ -1236,6 +1254,8 @@ class KazooClient:
                 sequence=sequence,
                 makepath=makepath,
                 include_data=include_data,
+                container=container,
+                ttl=ttl,
             ).get(),
         )
 
@@ -1248,6 +1268,8 @@ class KazooClient:
         sequence: bool = False,
         makepath: bool = False,
         include_data: bool = False,
+        container: bool = False,
+        ttl: int = 0,
     ) -> IAsyncResult:
         """Asynchronously create a ZNode. Takes the same arguments as
         :meth:`create`.
@@ -1258,50 +1280,42 @@ class KazooClient:
             The makepath option.
         .. versionadded:: 2.7
             The `include_data` option.
+        .. versionadded:: 2.9
+            The `container` and `ttl` options.
         """
+        if not isinstance(makepath, bool):
+            raise TypeError("Invalid type for 'makepath' (bool expected)")
+
         if acl is None and self.default_acl:
             acl = self.default_acl
 
-        if not isinstance(path, str):
-            raise TypeError("Invalid type for 'path' (string expected)")
-        if acl and (
-            isinstance(acl, ACL) or not isinstance(acl, (tuple, list))
-        ):
-            raise TypeError(
-                "Invalid type for 'acl' (acl must be a tuple/list of ACL's"
-            )
-        if value is not None and not isinstance(value, bytes):
-            raise TypeError("Invalid type for 'value' (must be a byte string)")
-        if not isinstance(ephemeral, bool):
-            raise TypeError("Invalid type for 'ephemeral' (bool expected)")
-        if not isinstance(sequence, bool):
-            raise TypeError("Invalid type for 'sequence' (bool expected)")
-        if not isinstance(makepath, bool):
-            raise TypeError("Invalid type for 'makepath' (bool expected)")
-        if not isinstance(include_data, bool):
-            raise TypeError("Invalid type for 'include_data' (bool expected)")
-
-        flags = 0
-        if ephemeral:
-            flags |= 1
-        if sequence:
-            flags |= 2
-        if acl is None:
-            acl = OPEN_ACL_UNSAFE
-
+        opcode = _create_opcode(
+            path,
+            value,
+            acl,
+            self.chroot,
+            ephemeral,
+            sequence,
+            include_data,
+            container,
+            ttl,
+        )
         async_result = self.handler.async_result()
 
         @capture_exceptions(async_result)
         def do_create() -> None:
-            result = self._create_async_inner(
-                path,
-                value,
-                acl,
-                flags,
-                trailing=sequence,
-                include_data=include_data,
-            )
-            result.rawlink(create_completion)
+            inner_async_result = self.handler.async_result()
+
+            call_result = self._call(opcode, inner_async_result)
+            if call_result is False:
+                # We hit a short-circuit exit on the _call. Because we are
+                # not using the original async_result here, we bubble the
+                # exception upwards to the do_create function in
+                # KazooClient.create so that it gets set on the correct
+                # async_result object
+                raise cast("Exception", inner_async_result.exception)
+
+            inner_async_result.rawlink(create_completion)
 
         @capture_exceptions(async_result)
         def retry_completion(result: IAsyncResult) -> None:
@@ -1313,11 +1327,13 @@ class KazooClient:
             result: IAsyncResult,
         ) -> str | tuple[str, ZnodeStat] | None:
             try:
-                if include_data:
-                    new_path, stat = result.get()
-                    return self.unchroot(new_path), stat
-                else:
+                if opcode.type == Create.type:
                     return self.unchroot(result.get())
+                new_path, stat = result.get()
+                unchrooted = self.unchroot(new_path)
+                if include_data:
+                    return unchrooted, stat
+                return unchrooted
             except NoNodeError:
                 if not makepath:
                     raise
@@ -1329,39 +1345,6 @@ class KazooClient:
                 return None
 
         do_create()
-        return async_result
-
-    def _create_async_inner(
-        self,
-        path: str,
-        value: bytes | None,
-        acl: Sequence[ACL],
-        flags: int,
-        trailing: bool = False,
-        include_data: bool = False,
-    ) -> IAsyncResult:
-        async_result = self.handler.async_result()
-        opcode = Create2 if include_data else Create
-
-        call_result = self._call(
-            opcode(
-                _prefix_root(self.chroot, path, trailing=trailing),
-                value,
-                acl,
-                flags,
-            ),
-            async_result,
-        )
-        if call_result is False:
-            # We hit a short-circuit exit on the _call. Because we are
-            # not using the original async_result here, we bubble the
-            # exception upwards to the do_create function in
-            # KazooClient.create so that it gets set on the correct
-            # async_result object
-            # Note: Do we actually need call_result? It seems like we could
-            # just check the state of the exception, and avoid the typing
-            # stuff.
-            raise async_result.exception  # type: ignore[misc]
         return async_result
 
     def ensure_path(self, path: str, acl: Sequence[ACL] | None = None) -> bool:
@@ -1989,57 +1972,46 @@ class TransactionRequest:
         self.client = client
         self.operations: list[Any] = []
         self.committed = False
+        self._strip_stat_indices: set[int] = set()
 
     def create(
         self,
         path: str,
-        value: bytes = b"",
+        value: bytes | None = b"",
         acl: Sequence[ACL] | None = None,
         ephemeral: bool = False,
         sequence: bool = False,
         include_data: bool = False,
+        container: bool = False,
+        ttl: int = 0,
     ) -> None:
         """Add a create ZNode to the transaction. Takes the same
         arguments as :meth:`KazooClient.create`, with the exception
         of `makepath`.
 
-        :returns: None
+        When committed, the corresponding result entry is the created path
+        string if ``include_data`` is ``False``, or ``(path, stat)`` if
+        ``include_data`` is ``True``.
 
+        :returns: None
         """
         if acl is None and self.client.default_acl:
             acl = self.client.default_acl
 
-        if not isinstance(path, str):
-            raise TypeError("Invalid type for 'path' (string expected)")
-        if acl and not isinstance(acl, (tuple, list)):
-            raise TypeError(
-                "Invalid type for 'acl' (acl must be a tuple/list of ACL's"
-            )
-        if not isinstance(value, bytes):
-            raise TypeError("Invalid type for 'value' (must be a byte string)")
-        if not isinstance(ephemeral, bool):
-            raise TypeError("Invalid type for 'ephemeral' (bool expected)")
-        if not isinstance(sequence, bool):
-            raise TypeError("Invalid type for 'sequence' (bool expected)")
-        if not isinstance(include_data, bool):
-            raise TypeError("Invalid type for 'include_data' (bool expected)")
-
-        flags = 0
-        if ephemeral:
-            flags |= 1
-        if sequence:
-            flags |= 2
-        if acl is None:
-            acl = OPEN_ACL_UNSAFE
-        if include_data:
-            opcode = Create2
-        else:
-            opcode = Create
-
-        self._add(
-            opcode(_prefix_root(self.client.chroot, path), value, acl, flags),
-            None,
+        opcode = _create_opcode(
+            path,
+            value,
+            acl,
+            self.client.chroot,
+            ephemeral,
+            sequence,
+            include_data,
+            container,
+            ttl,
         )
+        self._add(opcode, None)
+        if not include_data and opcode.type != Create.type:
+            self._strip_stat_indices.add(len(self.operations) - 1)
 
     def delete(self, path: str, version: int = -1) -> None:
         """Add a delete ZNode to the transaction. Takes the same
@@ -2092,7 +2064,31 @@ class TransactionRequest:
         self._check_tx_state()
         self.committed = True
         async_object = self.client.handler.async_result()
-        self.client._call(Transaction(self.operations), async_object)
+        if not self._strip_stat_indices:
+            self.client._call(Transaction(self.operations), async_object)
+            return async_object
+
+        inner_result = self.client.handler.async_result()
+        strip_indices = frozenset(self._strip_stat_indices)
+
+        @wrap(async_object)
+        def _strip_stat(result: IAsyncResult) -> list[Any]:
+            return [
+                res[0]
+                if idx in strip_indices and isinstance(res, tuple)
+                else res
+                for idx, res in enumerate(result.get())
+            ]
+
+        if (
+            self.client._call(Transaction(self.operations), inner_result)
+            is False
+        ):
+            async_object.set_exception(
+                cast("Exception", inner_result.exception)
+            )
+            return async_object
+        inner_result.rawlink(_strip_stat)
         return async_object
 
     def commit(self) -> list[Any]:
@@ -2130,3 +2126,70 @@ class TransactionRequest:
         self._check_tx_state()
         self.client.logger.log(BLATHER, "Added %r to %r", request, self)
         self.operations.append(request)
+
+
+def _create_opcode(
+    path: str,
+    value: bytes | None,
+    acl: Sequence[ACL] | None,
+    chroot: str | None,
+    ephemeral: bool,
+    sequence: bool,
+    include_data: bool,
+    container: bool,
+    ttl: int,
+) -> Create | Create2 | CreateContainer | CreateTTL:
+    """Helper function.
+    Creates the create OpCode for regular `client.create()` operations as
+    well as in a `client.transaction()` context.
+    """
+    if not isinstance(path, str):
+        raise TypeError("Invalid type for 'path' (string expected)")
+    if acl and (isinstance(acl, ACL) or not isinstance(acl, (tuple, list))):
+        raise TypeError(
+            "Invalid type for 'acl' (acl must be a tuple/list of ACL's"
+        )
+    if value is not None and not isinstance(value, bytes):
+        raise TypeError("Invalid type for 'value' (must be a byte string)")
+    if not isinstance(ephemeral, bool):
+        raise TypeError("Invalid type for 'ephemeral' (bool expected)")
+    if not isinstance(sequence, bool):
+        raise TypeError("Invalid type for 'sequence' (bool expected)")
+    if not isinstance(include_data, bool):
+        raise TypeError("Invalid type for 'include_data' (bool expected)")
+    if not isinstance(container, bool):
+        raise TypeError("Invalid type for 'container' (bool expected)")
+    if isinstance(ttl, bool) or not isinstance(ttl, int) or ttl < 0:
+        raise TypeError("Invalid 'ttl' (integer >= 0 expected)")
+    if ttl and ephemeral:
+        raise TypeError("Invalid node creation: ephemeral & ttl")
+    if container and (ephemeral or sequence or ttl):
+        raise TypeError(
+            "Invalid node creation: container & ephemeral/sequence/ttl"
+        )
+
+    # Should match Zookeeper's CreateMode fromFlag
+    # https://github.com/apache/zookeeper/blob/master/zookeeper-server/
+    # src/main/java/org/apache/zookeeper/CreateMode.java#L112
+    flags = 0
+    if ephemeral:
+        flags |= 1
+    if sequence:
+        flags |= 2
+    if container:
+        flags = 4
+    if ttl:
+        flags = 6 if sequence else 5
+
+    if acl is None:
+        acl = OPEN_ACL_UNSAFE
+
+    # Figure out the OpCode we are going to send
+    full_path = _prefix_root(chroot or "", path, trailing=sequence)
+    if container:
+        return CreateContainer(full_path, value, acl, flags)
+    if ttl:
+        return CreateTTL(full_path, value, acl, flags, ttl)
+    if include_data:
+        return Create2(full_path, value, acl, flags)
+    return Create(full_path, value, acl, flags)
