@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+
 import pytest
 
 from kazoo.client import KazooClient
@@ -44,11 +45,14 @@ def test_start_fails_immediately_on_auth_failed() -> None:
     client._connection.start = (  # type: ignore[method-assign]
         fake_conn_start
     )
-    start_time = time.monotonic()
-    with pytest.raises(AuthFailedError):
-        client.start(timeout=10.0)
-    elapsed = time.monotonic() - start_time
-    assert elapsed < 1.0
+    try:
+        start_time = time.monotonic()
+        with pytest.raises(AuthFailedError):
+            client.start(timeout=10.0)
+        elapsed = time.monotonic() - start_time
+        assert elapsed < 1.0
+    finally:
+        client.handler.stop()
 
 
 def test_start_fails_immediately_with_underlying_auth_error() -> None:
@@ -62,9 +66,12 @@ def test_start_fails_immediately_with_underlying_auth_error() -> None:
     client._connection.start = (  # type: ignore[method-assign]
         fake_conn_start
     )
-    with pytest.raises(AuthFailedError) as exc_info:
-        client.start(timeout=10.0)
-    assert exc_info.value is expected_err
+    try:
+        with pytest.raises(AuthFailedError) as exc_info:
+            client.start(timeout=10.0)
+        assert exc_info.value is expected_err
+    finally:
+        client.handler.stop()
 
 
 def test_start_async_triggers_on_auth_failed() -> None:
@@ -78,14 +85,17 @@ def test_start_async_triggers_on_auth_failed() -> None:
     client._connection.start = (  # type: ignore[method-assign]
         fake_conn_start
     )
-    res = client.start_async()
-    assert res.ready()
-    assert not res.successful()
-    assert res.exception is expected_err
-    assert res.wait(timeout=5.0)
-    with pytest.raises(AuthFailedError) as exc_info:
-        res.get()
-    assert exc_info.value is expected_err
+    try:
+        res = client.start_async()
+        assert res.ready()
+        assert not res.successful()
+        assert res.exception is expected_err
+        assert res.wait(timeout=5.0)
+        with pytest.raises(AuthFailedError) as exc_info:
+            res.get()
+        assert exc_info.value is expected_err
+    finally:
+        client.handler.stop()
 
 
 def test_start_async_success() -> None:
@@ -97,17 +107,20 @@ def test_start_async_success() -> None:
     client._connection.start = (  # type: ignore[method-assign]
         fake_conn_start
     )
-    res = client.start_async()
-    assert res.ready()
-    assert res.successful()
-    assert res.get() is True
-    assert client.connected
+    try:
+        res = client.start_async()
+        assert res.ready()
+        assert res.successful()
+        assert res.get() is True
+        assert client.connected
 
-    # Calling start_async when already connected returns completed result
-    res2 = client.start_async()
-    assert res2.ready()
-    assert res2.successful()
-    assert res2.get() is True
+        # Calling start_async when already connected returns completed result
+        res2 = client.start_async()
+        assert res2.ready()
+        assert res2.successful()
+        assert res2.get() is True
+    finally:
+        client.handler.stop()
 
 
 def test_start_async_recovers_from_expired_session() -> None:
@@ -122,8 +135,11 @@ def test_start_async_recovers_from_expired_session() -> None:
     client._connection.start = (  # type: ignore[method-assign]
         fake_conn_start
     )
-    res = client.start_async()
-    assert res.ready()
-    assert res.successful()
-    assert res.get() is True
-    assert client.connected
+    try:
+        res = client.start_async()
+        assert res.ready()
+        assert res.successful()
+        assert res.get() is True
+        assert client.connected
+    finally:
+        client.handler.stop()
