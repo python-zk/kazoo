@@ -13,68 +13,9 @@ from __future__ import annotations
 # FOR A PARTICULAR PURPOSE.
 #
 ##############################################################################
-import logging
 import time
 from collections.abc import Callable
 from typing import Any
-
-
-class Handler(logging.Handler):
-    def __init__(self, *names: Any, **kw: Any):
-        logging.Handler.__init__(self)
-        self.names = names
-        self.records: list[Any] = []
-        self.setLoggerLevel(**kw)
-
-    def setLoggerLevel(self, level: int = 1) -> None:
-        self.level = level
-        self.oldlevels: dict[str, int] = {}
-
-    def emit(self, record: Any) -> None:
-        self.records.append(record)
-
-    def clear(self) -> None:
-        del self.records[:]
-
-    def install(self) -> None:
-        for name in self.names:
-            logger = logging.getLogger(name)
-            self.oldlevels[name] = logger.level
-            logger.setLevel(self.level)
-            logger.addHandler(self)
-
-    def uninstall(self) -> None:
-        for name in self.names:
-            logger = logging.getLogger(name)
-            logger.setLevel(self.oldlevels[name])
-            logger.removeHandler(self)
-
-    def __str__(self) -> str:
-        return "\n".join(
-            [
-                (
-                    "%s %s\n  %s"
-                    % (
-                        record.name,
-                        record.levelname,
-                        "\n".join(
-                            [
-                                line
-                                for line in record.getMessage().split("\n")
-                                if line.strip()
-                            ]
-                        ),
-                    )
-                )
-                for record in self.records
-            ]
-        )
-
-
-class InstalledHandler(Handler):
-    def __init__(self, *names: Any, **kw: Any):
-        Handler.__init__(self, *names, **kw)
-        self.install()
 
 
 class Wait:
@@ -105,15 +46,11 @@ class Wait:
 
     def __call__(
         self,
-        func: Callable[[], Any],  # | None = None,
+        func: Callable[[], Any],
         timeout: float | None = None,
         wait: float | None = None,
         message: str | None = None,
     ) -> None:
-        # if func is None:
-        #    # Seriously WTF?
-        #    return lambda func: self(func, timeout, wait, message)
-
         if func():
             return
 
@@ -131,7 +68,6 @@ class Wait:
             if func():
                 return
             if now() > deadline:
-                # raise self.TimeOutWaitingFor(
                 raise self.exception(message or func.__doc__ or func.__name__)
 
 
