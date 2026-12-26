@@ -1430,13 +1430,18 @@ class TestReconfig(KazooTestCase):
         )
         assert joining.encode("utf8") in data
 
+        config = dict(line.split(b"=", 1) for line in data.splitlines())
         data, _ = client.reconfig(
-            joining=None, leaving="100", new_members=None
+            joining=None,
+            leaving="100",
+            new_members=None,
+            from_config=int(config[b"version"], 16),
         )
         assert joining.encode("utf8") not in data
 
         # try to add it again, but a config number in the future
-        curver = int(data.decode().split("\n")[-1].split("=")[1], base=16)
+        config = dict(line.split(b"=", 1) for line in data.splitlines())
+        curver = int(config[b"version"], 16)
         with pytest.raises(BadVersionError):
             self.client.reconfig(
                 joining=joining,
