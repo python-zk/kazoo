@@ -1840,9 +1840,10 @@ class KazooClient:
                         (see example for format) (incremental reconfiguration)
         :param new_members: a comma separated list of new membership
                             (non-incremental reconfiguration)
-        :param from_config: version of the current configuration (optional -
-                           causes reconfiguration to throw an exception if
-                           configuration is no longer current)
+        :param from_config: Optional version of the current configuration.
+            ZooKeeper writes the ``version`` field in hexadecimal, even when
+            it contains only digits. Pass ``int(version, 16)`` to reject the
+            change if the configuration is no longer current.
         :type from_config: int
         :returns:
             Tuple (value, :class:`~kazoo.protocol.states.ZnodeStat`) of
@@ -1861,9 +1862,11 @@ class KazooClient:
             data, _ = zk.reconfig(
               joining=joining, leaving=None, new_members=None)
 
-            # wait and then remove it (just by using its id) (incremental)
-            data, _ = zk.reconfig(joining=None, leaving='100',
-                                  new_members=None)
+            # Remove the observer only if the configuration is unchanged.
+            config = dict(line.split(b'=', 1) for line in data.splitlines())
+            data, _ = zk.reconfig(
+                joining=None, leaving='100', new_members=None,
+                from_config=int(config[b'version'], 16))
 
             # now do a full change of the cluster (non-incremental)
             new = [
