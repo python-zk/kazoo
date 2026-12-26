@@ -159,6 +159,7 @@ class ManagedZooKeeper:
         jaas_config_path = os.path.join(self.working_path, "jaas.conf")
         log_path = os.path.join(self.working_path, "log")
         log4j_path = os.path.join(self.working_path, "log4j.properties")
+        logback_path = os.path.join(self.working_path, "logback.xml")
         data_path = os.path.join(self.working_path, "data")
         truststore_path = os.path.join(self.working_path, "truststore.jks")
         keystore_path = os.path.join(self.working_path, "keystore.jks")
@@ -255,6 +256,33 @@ log4j.appender.ROLLINGFILE.File="""
                 )
             )
 
+        # ZooKeeper 3.8+ uses Logback. Supply both configurations so the
+        # logging backend on the classpath selects its own configuration.
+        with open(logback_path, "w") as logback:
+            logback.write(
+                """<configuration>
+  <appender name="ZK" class="ch.qos.logback.core.rolling.RollingFileAppender">
+    <file>${kazoo.log.file}</file>
+    <rollingPolicy
+        class="ch.qos.logback.core.rolling.FixedWindowRollingPolicy">
+      <fileNamePattern>${kazoo.log.file}.%i</fileNamePattern>
+      <maxIndex>1</maxIndex>
+    </rollingPolicy>
+    <triggeringPolicy
+        class="ch.qos.logback.core.rolling.SizeBasedTriggeringPolicy">
+      <maxFileSize>10MB</maxFileSize>
+    </triggeringPolicy>
+    <encoder>
+      <pattern>%d{ISO8601} %-5level [%thread:%logger{36}] %msg%n</pattern>
+    </encoder>
+  </appender>
+  <root level="INFO">
+    <appender-ref ref="ZK"/>
+  </root>
+</configuration>
+"""
+            )
+
         args = (
             [
                 "java",
@@ -270,6 +298,9 @@ log4j.appender.ROLLINGFILE.File="""
                 "-Dzookeeper.log.dir=%s" % log_path,
                 "-Dzookeeper.root.logger=INFO,CONSOLE",
                 "-Dlog4j.configuration=file:%s" % log4j_path,
+                "-Dlogback.configurationFile=%s" % logback_path,
+                "-Dkazoo.log.file=%s"
+                % os.path.join(self.working_path, "zookeeper.log"),
                 # OS X: Prevent java from appearing in menu bar, process dock
                 # and from activation of the main workspace on run.
                 "-Djava.awt.headless=true",

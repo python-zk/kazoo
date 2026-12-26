@@ -478,6 +478,9 @@ class TestClient(KazooTestCase):
     def _makeOne(self, *args: Any) -> SequentialThreadingHandler:
         return SequentialThreadingHandler(*args)
 
+    def test_server_logs(self) -> None:
+        assert self.cluster.get_logs()
+
     def test_server_version_retries_fail(self) -> None:
 
         client = self.client
